@@ -1,0 +1,23 @@
+# 构建产物
+build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+
+# 本地打包输出
+发布包/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
+
+# 环境变量
+.env
+.env.local
+
+# 说明：仓库根目录已有的 VaultLedger-1.0.0.dmg 为发布资产，保持原样
+# 说明：预览图/ 为产品截图，README 有引用，予以保留
