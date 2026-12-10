@@ -1,0 +1,224 @@
+/* =========================================================================
+ * DOM 层端到端验证（jsdom）
+ * 目标：不依赖窗口服务器，真实加载 index.html 的 20 个脚本，
+ *       走完 注册 → 载入示例 → 11 个页面渲染 → 交互 全流程，
+ *       捕获任何 console.error / 未捕获异常。
+ * ========================================================================= */
+const fs = require('fs');
+const path = require('path');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const nodeCrypto = require('crypto');
+
+const ROOT = path.join(__dirname, '..');
+
+const errors = [];
+const warns = [];
+const vc = new VirtualConsole();
+vc.on('error', (...a) => errors.push('console.error: ' + a.map(String).join(' ')));
+vc.on('warn', (...a) => warns.push('console.warn: ' + a.map(String).join(' ')));
+vc.on('jsdomError', e => errors.push('jsdomError: ' + (e && e.message)));
+
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+
+const dom = new JSDOM(html, {
+  runScripts: 'dangerously',
+  resources: undefined,
+  pretendToBeVisual: true,
+  virtualConsole: vc,
+  url: 'file://' + ROOT + '/index.html'
+});
+
+const { window } = dom;
+const { document } = window;
+
+/* ---------- WebCrypto 注入（jsdom 不自带 subtle） ---------- */
+Object.defineProperty(window, 'crypto', {
+  value: {
+    getRandomValues: (arr) => nodeCrypto.webcrypto.getRandomValues(arr),
+    subtle: nodeCrypto.webcrypto.subtle
+  },
+  configurable: true
+});
+window.btoa = s => Buffer.from(s, 'binary').toString('base64');
+window.atob = s => Buffer.from(s, 'base64').toString('binary');
+
+/* ---------- 内存版 VaultAPI（模拟 preload） ---------- */
+const disk = { accounts: { accounts: [] }, vault: { records: [] } };
+const calls = [];
+
+window.VaultAPI = {
+  loadIndex: async () => { calls.push('loadIndex'); return JSON.parse(JSON.stringify(disk.accounts)); },
+  saveIndex: async (d) => { calls.push('saveIndex'); disk.accounts = JSON.parse(JSON.stringify(d)); return { ok: true }; },
+  loadVault: async () => { calls.push('loadVault'); return JSON.parse(JSON.stringify(disk.vault)); },
+  saveVault: async (d) => { calls.push('saveVault'); disk.vault = JSON.parse(JSON.stringify(d)); return { ok: true }; },
+  vaultPath: async () => '/mock/vault.json',
+  vaultStats: async () => ({ bytes: JSON.stringify(disk.vault).length, records: disk.vault.records.length }),
+  fetchQuotes: async (list) => {
+    calls.push('fetchQuotes:' + list.length);
+    const out = {};
+    list.forEach(s => { out[s.id] = { price: 100, prevClose: 99, currency: 'CNY', name: s.code, source: 'mock' }; });
+    return { ok: true, quotes: out };
+  },
+  fetchFx: async () => {
+    calls.push('fetchFx');
+    return { ok: true, fx: { base: 'CNY', rates: { CNY: 1, USD: 0.14, HKD: 1.09, JPY: 21, TWD: 4.4, EUR: 0.13 }, updatedAt: Date.now() } };
+  },
+  pickCsv: async () => ({ ok: false, canceled: true }),
+  saveText: async () => ({ ok: true, path: '/mock/out.txt' }),
+  openExternal: async () => ({ ok: true }),
+  showItemInFolder: async () => ({ ok: true }),
+  readClipboard: async () => '',
+  appInfo: async () => ({ version: '2.0.0', platform: 'darwin', electron: '31.7.7', userData: '/mock' })
+};
+
+/* ---------- 手动注入脚本（jsdom 不自动加载 file:// 外部 script） ---------- */
+const order = [
+  'src/crypto.js', 'src/parse.js', 'src/csv.js', 'src/stocks.js', 'src/debt.js',
+  'src/ui.js', 'src/store.js',
+  'src/views/auth.js', 'src/views/shell.js', 'src/views/dashboard.js',
+  'src/views/entry.js', 'src/views/ledger.js', 'src/views/reports.js',
+  'src/views/budget.js', 'src/views/debt.js', 'src/views/stocks.js',
+  'src/views/insurance.js', 'src/views/export.js', 'src/views/security.js',
+  'src/app.js'
+];
+
+const results = [];
+function ok(name, cond, detail) {
+  results.push({ name, pass: !!cond, detail });
+}
+
+/* ================= 执行 ================= */
+(async () => {
+  // 逐个执行脚本
+  for (const rel of order) {
+    const code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    try {
+      window.eval(code);
+    } catch (e) {
+      errors.push(`加载失败 ${rel}: ${e.message}`);
+    }
+  }
+
+  const g = window;
+  ok('全局导出 VLCrypto', typeof g.VLCrypto === 'object');
+  ok('全局导出 VLParse', typeof g.VLParse === 'object');
+  ok('全局导出 VLCsv', typeof g.VLCsv === 'object');
+  ok('全局导出 VLStocks', typeof g.VLStocks === 'object');
+  ok('全局导出 VLDebt', typeof g.VLDebt === 'object');
+  ok('全局导出 UI', typeof g.UI === 'object');
+  ok('全局导出 Store', typeof g.Store === 'object');
+  ok('全局导出 AuthView', typeof g.AuthView === 'object');
+  ok('全局导出 Shell', typeof g.Shell === 'object');
+
+  // 触发 DOMContentLoaded → Store.boot()
+  window.document.dispatchEvent(new window.Event('DOMContentLoaded', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 300));
+
+  const root = document.getElementById('root');
+  ok('boot 后根节点有内容', root.children.length > 0, 'children=' + root.children.length);
+  ok('未登录时显示登录卡片', !!document.querySelector('.auth-card'));
+
+  // 注册账户（带示例数据）
+  let registerErr = null;
+  try {
+    await g.Store.createAccount('测试账户', 'demo123456', true);
+  } catch (e) { registerErr = e.message; }
+  ok('注册账户成功', !registerErr, registerErr || '');
+  await new Promise(r => setTimeout(r, 800));
+
+  ok('注册后进入主界面', !!document.querySelector('.sidebar'),
+    'sidebar=' + !!document.querySelector('.sidebar'));
+  ok('侧边栏含作者 ID', document.body.textContent.includes('JohnJHZhang'));
+  ok('侧边栏含版本号', document.body.textContent.includes('2.0.0'));
+  ok('侧边栏含 GitHub 链接', !!document.querySelector('a[href*="github.com"]'));
+  ok('侧边栏含个人网站链接', !!document.querySelector('a[href*="johnjhzhang.com"]'));
+  ok('侧边栏含股票管理入口', document.body.textContent.includes('股票管理'));
+
+  const pwd = 'demo123456';
+  const rounds = [
+    ['dashboard', '总览'], ['entry', '记一笔'], ['ledger', '明细'],
+    ['reports', '报表'], ['budget', '预算'], ['debt', '债务'],
+    ['stocks', '股票管理'], ['insurance', '五险一金'],
+    ['export', '导入导出'], ['security', '安全设置']
+  ];
+  for (const [route, label] of rounds) {
+    const before = errors.length;
+    try {
+      g.Store.state.route = route;
+      g.Store.emit();
+      await new Promise(r => setTimeout(r, 260));
+      const content = document.querySelector('.content') || root;
+      const txt = content.textContent.trim();
+      ok(`页面渲染 ${label}`, txt.length > 30, `文本长度=${txt.length}，新增错误=${errors.length - before}`);
+    } catch (e) {
+      ok(`页面渲染 ${label}`, false, e.message);
+    }
+  }
+
+  // 记账写入
+  const e0 = g.Store.state.entries.length;
+  await g.Store.saveEntry({
+    id: g.UI.uid(), kind: 'expense', amount: 45.5, category: '餐饮',
+    wallet: '微信', date: g.UI.dateStr(new Date()), note: 'DOM 测试午餐'
+  });
+  ok('新增一笔支出', g.Store.state.entries.length === e0 + 1,
+    `${e0} → ${g.Store.state.entries.length}`);
+
+  // 股票交易写入
+  const s0 = g.Store.state.stocks.length;
+  await g.Store.saveStock({
+    id: g.UI.uid(), market: 'A', code: '600519', name: '贵州茅台', sector: '消费',
+    trades: [{ type: 'buy', date: '2026-01-05', quantity: 100, price: 1500, fee: 15 }]
+  });
+  ok('新增一只股票', g.Store.state.stocks.length === s0 + 1);
+
+  // 资产总览
+  const ov = g.Store.assetOverview();
+  ok('资产总览可计算', ov && isFinite(ov.netWorth), JSON.stringify({
+    cash: Math.round(ov.cash), invest: Math.round(ov.investCNY), net: Math.round(ov.netWorth)
+  }));
+
+  // 重新锁定 + 登录
+  g.Store.lock();
+  await new Promise(r => setTimeout(r, 200));
+  ok('锁定后回到登录页', !!document.querySelector('.auth-card'));
+
+  const acct = g.Store.state.accounts[0];
+  let loginErr = null;
+  try { await g.Store.login(acct, pwd); } catch (e) { loginErr = e.message; }
+  ok('解锁登录成功', !loginErr, loginErr || '');
+  await new Promise(r => setTimeout(r, 400));
+  ok('解锁后数据完整恢复', g.Store.state.entries.length === e0 + 1,
+    `entries=${g.Store.state.entries.length} 期望=${e0 + 1}`);
+
+  // 错误密码必须失败
+  g.Store.lock();
+  let badErr = null;
+  try { await g.Store.login(acct, 'wrong-password'); } catch (e) { badErr = e.message; }
+  ok('错误密码被拒绝', !!badErr, badErr || '未抛出');
+
+  // 密文不泄漏明文
+  const dump = JSON.stringify(disk.vault);
+  ok('磁盘无「餐饮」明文', !dump.includes('餐饮'));
+  ok('磁盘无「贵州茅台」明文', !dump.includes('贵州茅台'));
+  ok('磁盘有密文记录', disk.vault.records.length > 10, 'records=' + disk.vault.records.length);
+
+  /* ---------- 输出 ---------- */
+  const pass = results.filter(r => r.pass).length;
+  const fail = results.filter(r => !r.pass);
+  console.log('\n=== DOM 端到端结果 ===');
+  results.forEach(r => {
+    console.log(`${r.pass ? '  ✅' : '  ❌'} ${r.name}${r.detail ? '  —  ' + r.detail : ''}`);
+  });
+  console.log(`\n通过 ${pass}/${results.length}`);
+
+  if (errors.length) {
+    console.log('\n=== 运行期错误 ===');
+    [...new Set(errors)].slice(0, 20).forEach(e => console.log('  ⚠️ ' + e));
+  }
+  if (fail.length) {
+    console.log('\n=== 失败项 ===');
+    fail.forEach(f => console.log(`  ❌ ${f.name}: ${f.detail}`));
+  }
+  process.exit(fail.length ? 1 : 0);
+})();
