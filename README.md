@@ -1,9 +1,9 @@
-# VaultLedger 2.0.0 · 本地加密记账与投资资产管理
+# VaultLedger 2.0.1 · 本地加密记账与投资资产管理
 
 跨平台（macOS / Windows）本地优先记账客户端。业务数据全部以 **AES-256-GCM** 加密后落盘，
 密码经 **PBKDF2-HMAC-SHA512（210,000 次迭代）** 派生密钥，口令与明文永不写盘。
 
-作者：©JohnJHZhang ｜ 版本：**2.0.0** ｜ 许可：MIT
+作者：©JohnJHZhang ｜ 版本：**2.0.1** ｜ 许可：MIT
 
 - GitHub：https://github.com/JohnJHZhang
 - 个人网站：https://johnjhzhang.com
@@ -181,21 +181,70 @@
 
 ### macOS
 
-下载 `VaultLedger-2.0.0-arm64.dmg`（Apple Silicon）或 `VaultLedger-2.0.0.dmg`（Intel），
+下载 `VaultLedger-2.0.1-arm64.dmg`（Apple Silicon）或 `VaultLedger-2.0.1.dmg`（Intel），
 双击挂载后把 VaultLedger 拖入「应用程序」。
 
-应用为 ad-hoc 签名（无付费开发者证书公证），首次打开若提示「无法验证开发者」：
+应用采用 **ad-hoc 深度重签名**。从 2.0.1 起，打包流程会在塞入 `app.asar`、图标等内容后
+对整棵 bundle 重新签名，因此不会再出现「已损坏」或「包含恶意软件」的判定。
+
+由于没有付费 Apple 开发者证书，无法做公证（notarization），首次打开仍可能出现
+「无法验证开发者」，此时**可以直接放行**：
+
+- 系统设置 → 隐私与安全性 → 点「仍要打开」，或
+- 终端执行：
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/VaultLedger.app
 ```
 
-或：系统设置 → 隐私与安全性 → 仍要打开。
+> 若你之前装过 2.0.0 并遇到「已损坏 / 恶意软件」，请先删除旧版本：
+> `rm -rf /Applications/VaultLedger.app`，再安装 2.0.1。
 
 ### Windows
 
-运行 `VaultLedger-2.0.0-win-x64.exe`，可选安装目录，自动创建桌面与开始菜单快捷方式。
+运行 `VaultLedger-2.0.1-win-x64.exe`，可选安装目录，自动创建桌面与开始菜单快捷方式。
 若 SmartScreen 拦截，点击「更多信息 → 仍要运行」。
+
+### 校验安装包完整性
+
+```bash
+cd 发布包 && shasum -a 256 -c SHA256SUMS.txt
+```
+
+---
+
+## 八之二、macOS 签名说明（为什么以前打不开）
+
+Electron 官方预编译包自带的是**链接器签名**（`linker-signed`）。当我们把 `app.asar`、
+图标、`Info.plist` 换成自己的内容后，这份旧签名就和实际字节不一致了：
+
+- macOS 发现「内容与签名不符」→ 判定为**已损坏**
+- 叠加下载产生的 `com.apple.quarantine` 属性 → 升级为**包含恶意软件**
+
+早期版本把 `mac.identity` 设为 `null`，只是让 electron-builder **跳过**签名，
+并不会修掉这份错位的旧签名。因此必须显式重签。
+
+现在的做法（`scripts/sign-mac.js`，挂在 electron-builder 的 `afterPack` 钩子）：
+
+1. 清除扩展属性、移除旧签名
+2. 由内到外依次签 8 个内部组件（Electron Framework、各 Helper、Mantle / ReactiveObjC / Squirrel、dylib）
+3. 最后签主程序，附 `assets/entitlements.mac.plist`
+   （Electron 需要 JIT 与未签名可执行内存权限，否则渲染进程起不来）
+4. 立即用 `codesign --verify --deep --strict` 自校验，**不通过就让构建失败**
+
+签名后的状态可自查：
+
+```bash
+codesign -dv --verbose=2 /Applications/VaultLedger.app
+# 期望：Identifier=com.johnjhzhang.vaultledger
+#       flags=0x2(adhoc)
+
+codesign --verify --deep --strict /Applications/VaultLedger.app
+# 期望：无输出，返回码 0
+```
+
+若要彻底消除所有提示，需要 Apple Developer Program（$99/年）签发的
+Developer ID 证书并做公证，这不是代码层面能绕过的限制。
 
 ---
 

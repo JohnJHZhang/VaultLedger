@@ -1,5 +1,71 @@
 # 更新日志
 
+## 2.0.1 — 2026-12-10
+
+macOS 安装包签名修复版本。解决 2.0.0 在部分 Mac 上无法打开的问题。
+
+### 修复
+
+**macOS 报「包含恶意软件」/「已损坏，无法打开」**
+
+这两个提示来自同一个根因：安装包里的签名与实际内容不匹配。
+
+Electron 官方预编译包自带的是**链接器签名**（`linker-signed`），
+electron-builder 在把 `app.asar`、图标、`Info.plist` 替换成我们自己的内容后，
+如果不再重新签名，这份旧签名就和实际字节对不上了：
+
+- macOS 校验发现「内容与签名不符」→ 判定为**已损坏**
+- 加上从网络下载带来的 `com.apple.quarantine` 属性 → 升级为**包含恶意软件**
+
+2.0.0 的 `mac.identity` 设为 `null`，只是让 electron-builder **跳过**签名，
+并不会修掉这份错位的旧签名，所以问题依旧存在。实测 2.0.0 的产物：
+
+```
+$ codesign -dv VaultLedger.app
+Identifier=Electron                        ← 还是原始 Electron 的标识
+flags=0x20002(adhoc,linker-signed)         ← 链接器签名，非真实签名
+
+$ codesign --verify --deep --strict VaultLedger.app
+code has no resources but signature indicates they must be present
+```
+
+修复方式：新增 `scripts/sign-mac.js`，通过 electron-builder 的 `afterPack` 钩子，
+在打包完成后对整棵 bundle 做**由内到外的深度重签名**（ad-hoc 身份）：
+
+- 先清除扩展属性、移除旧签名
+- 依次签 8 个内部组件（Electron Framework、各 Helper、Mantle / ReactiveObjC / Squirrel、dylib）
+- 最后签主程序，并附上 `assets/entitlements.mac.plist`
+  （Electron 需要 JIT 与未签名可执行内存权限，否则渲染进程无法启动）
+- 签完立即用 `codesign --verify --deep --strict` 自校验，不通过就让构建失败
+
+修复后：
+
+```
+Identifier=com.johnjhzhang.vaultledger
+flags=0x2(adhoc)
+codesign --verify --deep --strict  →  通过（rc=0）
+```
+
+两个架构（arm64 / x64）均已验证通过，并实际启动成功（主进程 + GPU 进程 + 网络进程齐全）。
+
+### 说明
+
+由于没有付费 Apple 开发者证书，无法做公证（notarization）。
+首次打开仍可能出现「无法验证开发者」，此时：
+
+- **系统设置 → 隐私与安全性 → 仍要打开**，或
+- 终端执行 `xattr -dr com.apple.quarantine /Applications/VaultLedger.app`
+
+这与 2.0.0 的区别在于：现在是「可以选择打开」，而不是直接判为损坏或被拦截。
+
+### 其他
+
+- 版本号同步至 2.0.1（界面侧边栏与「关于」一致）
+- `files` 白名单排除 `scripts/`，安装包体积略减
+- 新增 `scripts/verify-packaged.js`：解包 asar 后验证入口文件、脚本清单、页面渲染是否完整
+
+---
+
 ## 2.0.0 — 2026-12-10
 
 架构重写版本。从原生 SwiftUI（仅 macOS）迁移到 Electron，一套代码同时产出
