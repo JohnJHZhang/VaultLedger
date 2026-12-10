@@ -437,6 +437,135 @@ button { cursor: pointer; border: none; background: none; }
   border: 1px solid var(--line);
   border-radius: 20px;
   padding: 4px 11px 4px 5px;
+  cursor: pointer;
+  transition: border-color .13s, background .13s, box-shadow .13s;
+  font-family: inherit;
+  text-align: left;
+}
+
+.account-chip:hover {
+  border-color: var(--brand);
+  background: #fbfdff;
+  box-shadow: 0 2px 8px rgba(47, 116, 208, .09);
+}
+
+.chip-caret {
+  font-size: 10px;
+  color: var(--ink-4);
+  margin-left: 2px;
+  line-height: 1;
+}
+
+/* ---------- 账户切换器 ---------- */
+
+/* 侧边栏底部的切换账户入口 */
+.foot-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  margin-bottom: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  transition: border-color .13s, background .13s;
+}
+
+.foot-switch:hover {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.foot-switch .avatar {
+  width: 26px; height: 26px;
+  font-size: 11.5px;
+}
+
+.foot-switch-meta { flex: 1; min-width: 0; }
+
+.foot-switch-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.foot-switch-sub {
+  font-size: 9.5px;
+  color: var(--ink-4);
+  margin-top: 1px;
+}
+
+.foot-switch .chip-caret { font-size: 11px; color: var(--brand); }
+
+.acct-list { display: flex; flex-direction: column; gap: 9px; }
+
+.acct-row {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fff;
+  transition: border-color .13s;
+}
+
+.acct-row.current {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.acct-head { display: flex; align-items: center; gap: 9px; }
+
+.acct-head .avatar {
+  width: 30px; height: 30px;
+  font-size: 12.5px;
+}
+
+.acct-meta { flex: 1; min-width: 0; }
+
+.acct-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.acct-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--brand);
+  background: #fff;
+  border: 1px solid var(--brand);
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 1.5;
+}
+
+.acct-sub {
+  font-size: 10px;
+  color: var(--ink-4);
+  margin-top: 2px;
+}
+
+.acct-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.acct-err {
+  font-size: 11px;
+  color: var(--err);
+  min-height: 14px;
+  text-align: center;
 }
 
 .avatar {

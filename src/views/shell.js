@@ -116,6 +116,18 @@
     }
 
     const foot = h('div.sidebar-foot',
+      h('button.foot-switch', {
+        title: '切换账户',
+        onclick: () => openAccountSwitcher()
+      },
+        h('div.avatar', { style: { background: color } },
+          (meta.name || '?').slice(0, 1).toUpperCase()),
+        h('div.foot-switch-meta',
+          h('div.foot-switch-name', meta.name),
+          h('div.foot-switch-sub', '切换账户')
+        ),
+        h('span.chip-caret', '⇄')
+      ),
       h('div.foot-author',
         h('span.dot'),
         h('span', AUTHOR.id)
@@ -192,13 +204,17 @@
             UI.toast('账本已锁定', 'info');
           }
         }, '🔒'),
-        h('div.account-chip',
+        h('button.account-chip', {
+          title: '切换账户',
+          onclick: () => openAccountSwitcher()
+        },
           h('div.avatar', { style: { background: color } },
             (meta.name || '?').slice(0, 1).toUpperCase()),
           h('div',
             h('div.nm', meta.name),
             fpEl
-          )
+          ),
+          h('span.chip-caret', '⌄')
         )
       )
     );
@@ -218,6 +234,97 @@
     }
 
     return h('main.main', top, content);
+  }
+
+  /* -------------------- 账户切换器 -------------------- */
+
+  /**
+   * 每个账户有独立的盐与密钥，切换必须重新输入目标账户密码。
+   * 这样既保证了隔离，也避免他人切换到他人口袋里偷看。
+   */
+  async function openAccountSwitcher() {
+    let accounts = [];
+    try {
+      accounts = await Store.accountStats();
+    } catch {
+      accounts = Store.state.accounts.map(a => ({ ...a, records: 0 }));
+    }
+
+    const currentId = Store.state.session.meta.id;
+    const listBox = h('div.acct-list');
+    const errBox = h('div.acct-err');
+
+    const m = UI.openModal({
+      title: '切换账户',
+      width: 440,
+      headExtra: h('span', {
+        style: { fontSize: '10.5px', color: 'var(--ink-4)' }
+      }, '各账户独立加密'),
+      body: listBox
+    });
+
+    function row(a) {
+      const isCurrent = a.id === currentId;
+      const color = AVATAR_COLORS[a.colorSeed || 0];
+      const pwd = h('input.input', {
+        type: 'password',
+        placeholder: '输入该账户密码',
+        style: { marginTop: '8px' }
+      });
+
+      const btn = h('button.btn.btn-sm' + (isCurrent ? '.btn-ghost' : '.btn-primary'),
+        isCurrent ? '当前账户' : '切换');
+      if (isCurrent) { btn.disabled = true; }
+
+      btn.addEventListener('click', async () => {
+        if (isCurrent) return;
+        errBox.textContent = '';
+        const pw = pwd.value;
+        if (!pw) { errBox.textContent = '请输入密码'; return; }
+        btn.textContent = '验证中…';
+        btn.disabled = true;
+        try {
+          await Store.switchAccount(a.id, pw);
+          m.close();
+          UI.toast('已切换到「' + a.name + '」', 'ok');
+        } catch (err) {
+          errBox.textContent = err.message || '切换失败';
+          btn.textContent = '切换';
+          btn.disabled = false;
+        }
+      });
+      pwd.addEventListener('keydown', e => { if (e.key === 'Enter') btn.click(); });
+
+      const wrap = h('div.acct-row' + (isCurrent ? '.current' : ''),
+        h('div.acct-head',
+          h('div.avatar', { style: { background: color } },
+            (a.name || '?').slice(0, 1).toUpperCase()),
+          h('div.acct-meta',
+            h('div.acct-name', a.name, isCurrent ? h('span.acct-badge', '当前') : null),
+            h('div.acct-sub', a.records + ' 条记录')
+          )
+        ),
+        isCurrent ? null : pwd,
+        h('div.acct-actions', btn)
+      );
+      return wrap;
+    }
+
+    UI.clear(listBox);
+    if (!accounts.length) {
+      listBox.appendChild(h('div.empty', h('p', '还没有账户')));
+    } else {
+      accounts.forEach(a => listBox.appendChild(row(a)));
+    }
+    listBox.appendChild(errBox);
+    listBox.appendChild(h('button.btn.btn-ghost.btn-block', {
+      style: { marginTop: '10px' },
+      onclick: () => {
+        m.close();
+        Store.lock();
+        UI.toast('已锁定，可创建新账户', 'info');
+      }
+    }, '＋ 新建另一个账户'));
   }
 
   function quoteStatus() {

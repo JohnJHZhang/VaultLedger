@@ -63,7 +63,7 @@
     route: 'dashboard',
     month: '',              // 当前查看月份 YYYY-MM
     search: '',
-    appInfo: { version: '2.0.1', platform: 'darwin' }
+    appInfo: { version: '2.0.2', platform: 'darwin' }
   };
 
   let vaultRecords = [];    // [{ id, acct, cipher }]
@@ -112,7 +112,28 @@
   }
 
   async function flushVault() {
-    const res = await VaultAPI.saveVault({ records: vaultRecords });
+    /*
+     * 关键：vault.json 是「所有账户」共用的一个文件，
+     * 而内存里的 vaultRecords 只装了「当前账户」的记录。
+     * 如果直接把 vaultRecords 覆盖写回，其它账户的数据会被整体抹掉
+     * —— 一旦切换账户后存一笔，另一边的账本就会消失。
+     *
+     * 因此这里做定向合并：
+     *   1. 重新读一次磁盘上的全量记录
+     *   2. 剔除属于当前账户的旧记录
+     *   3. 拼上内存中的当前账户记录
+     *   4. 整体写回
+     * 这样既保证当前账户的增删改落盘，又完全不碰其它账户。
+     */
+    const acctId = state.session ? state.session.meta.id : null;
+    let all = [];
+    if (acctId) {
+      const disk = await VaultAPI.loadVault();
+      const diskRecords = (disk && Array.isArray(disk.records)) ? disk.records : [];
+      all = diskRecords.filter(r => r.acct !== acctId);
+    }
+    const merged = all.concat(vaultRecords);
+    const res = await VaultAPI.saveVault({ records: merged });
     if (!res || !res.ok) throw new Error((res && res.error) || '写入本地数据库失败');
     return res;
   }
@@ -213,6 +234,46 @@
     }
   }
 
+  /* ================= 账户切换 ================= */
+
+  /**
+   * 切换到另一个账户。
+   *
+   * 每个账户有独立的盐与密钥，因此切换本质上是一次「用目标账户密码解锁」。
+   * 切换前会先把当前账户挂起（清空内存中的业务数据），
+   * 确保上一个账户的明细不会串到新账户的界面上。
+   * 落盘的数据始终按 acct 字段隔离，互不可见、互不可解密。
+   */
+  async function switchAccount(accountId, password) {
+    if (!state.session) throw new Error('请先登录');
+    const current = state.session.meta.id;
+    if (accountId === current) return { same: true };
+
+    const target = state.accounts.find(a => a.id === accountId);
+    if (!target) throw new Error('账户不存在');
+
+    // 先验证目标账户密码，失败则完全不影响当前会话
+    await login(target, password);
+
+    return { same: false, account: target };
+  }
+
+  /** 当前账户的记录条数（用于账户列表展示，不需要解密） */
+  async function accountStats() {
+    const disk = await VaultAPI.loadVault();
+    const all = (disk && Array.isArray(disk.records)) ? disk.records : [];
+    const map = {};
+    for (const r of all) {
+      map[r.acct] = (map[r.acct] || 0) + 1;
+    }
+    const diskIndex = await VaultAPI.loadIndex();
+    const accounts = (diskIndex && Array.isArray(diskIndex.accounts)) ? diskIndex.accounts : [];
+    return accounts.map(a => ({
+      ...a,
+      records: map[a.id] || 0
+    }));
+  }
+
   function defaultSettings() {
     return {
       nickname: '',
@@ -245,11 +306,33 @@
   }
 
   async function deleteAccount(meta) {
-    vaultRecords = vaultRecords.filter(r => r.acct !== meta.id);
-    await flushVault();
-    state.accounts = state.accounts.filter(a => a.id !== meta.id);
+    const target = meta || (state.session && state.session.meta);
+    if (!target) throw new Error('账户不存在');
+
+    /*
+     * 若删除的是当前账户，必须先把 session 置空再调用 flushVault，
+     * 否则 flushVault 会按「当前账户」的 id 做合并，
+     * 把刚删掉的记录又写回去。
+     * 这里改成：直接把要删的记录从磁盘全量里剔除后整体写回。
+     */
+    const disk = await VaultAPI.loadVault();
+    const all = (disk && Array.isArray(disk.records)) ? disk.records : [];
+    const keep = all.filter(r => r.acct !== target.id);
+
+    const res = await VaultAPI.saveVault({ records: keep });
+    if (!res || !res.ok) throw new Error((res && res.error) || '删除账户数据失败');
+
+    state.accounts = state.accounts.filter(a => a.id !== target.id);
     await saveAccounts();
-    if (state.session && state.session.meta.id === meta.id) lock();
+
+    if (state.session && state.session.meta.id === target.id) {
+      lock();
+    } else {
+      vaultRecords = keep.filter(r => state.session && r.acct === state.session.meta.id);
+      rowMap = {};
+      vaultRecords.forEach((r, i) => { rowMap[r.id] = i; });
+      emit();
+    }
   }
 
   async function changePassword(oldPwd, newPwd) {
@@ -783,6 +866,7 @@
     CATEGORIES, CATEGORY_ICON, SENTINELS, isSentinel, parseCategory, composeCategory,
     boot, loadAccounts,
     createAccount, login, lock, deleteAccount, changePassword,
+    switchAccount, accountStats,
     saveEntry, deleteEntry, addEntries,
     saveBudget, deleteBudget,
     saveDebt, deleteDebt,

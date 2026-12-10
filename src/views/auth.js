@@ -172,7 +172,9 @@
       const name = h('input.input', { type: 'text', placeholder: '例如：我的账本' });
       const pwd1 = h('input.input', { type: 'password', placeholder: '至少 6 位' });
       const pwd2 = h('input.input', { type: 'password', placeholder: '再次输入密码' });
-      const demo = h('input', { type: 'checkbox', checked: true, style: { marginRight: '6px' } });
+      // 默认不勾选：新建账户应该是干净的空白账本，
+      // 只有用户主动勾选才会写入示例数据。
+      const demo = h('input', { type: 'checkbox', checked: false, style: { marginRight: '6px' } });
 
       const btn = h('button.btn.btn-primary.btn-block', '创建并进入');
 
@@ -205,7 +207,7 @@
             display: 'flex', alignItems: 'center', fontSize: '11.5px',
             color: 'var(--ink-2)', margin: '12px 0 15px', cursor: 'pointer'
           }
-        }, demo, '载入示例数据（可随时删除）'),
+        }, demo, '载入示例数据（仅用于体验，可随时删除）'),
         btn,
         h('div', { style: { marginTop: '12px', textAlign: 'center', fontSize: '11.5px' } },
           h('button', {
